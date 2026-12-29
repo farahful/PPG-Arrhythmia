@@ -1,0 +1,169 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{cite}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=black,
+    pdftitle={Optical PPG Acquisition and Signal Conditioning for Cardiac Arrhythmia Screening},
+    pdfauthor={Farah Ahmed}
+}
+
+\newcommand{\maybegraphic}[2][\linewidth]{%
+    \IfFileExists{figures/#2.png}{%
+        \includegraphics[width=#1]{figures/#2.png}%
+    }{%
+        \fbox{\parbox{0.92\linewidth}{\centering\vspace{1.0cm}\small
+        \textbf{Missing figure:} \texttt{figures/\detokenize{#2}.png}\vspace{1.0cm}}}%
+    }%
+}
+
+\title{Optical PPG Acquisition and Signal Conditioning for Cardiac Arrhythmia Screening}
+
+\author{
+    \IEEEauthorblockN{Farah Ahmed}
+    \IEEEauthorblockA{
+        Faculty of Engineering, Alexandria University\\
+        Supervised by Prof.\ Hossam Al-Baik\\
+        Initial Research Progress Report\\
+        Email: \texttt{es.farah.ahmed2024@alexu.edu.eg}
+    }
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Photoplethysmography (PPG) is a low-cost, non-invasive optical technique for heart-rate monitoring and arrhythmia screening outside clinical multi-lead electrocardiography (ECG) setups. This progress report documents an Arduino~UNO, MAX30102 pulse oximeter, and 16$\times$2 I\textsuperscript{2}C LCD prototype alongside a self-contained Python signal processing workflow. Signals are examined using the Fast Fourier Transform (FFT), filtered with a 4th-order zero-phase Butterworth bandpass filter ($0.5$--$5.0$\,Hz in Second-Order Sections), and processed with systolic peak detection to obtain Inter-Beat Intervals (IBI), heart rate, and ectopic beat counts. Evaluated on a real clinical PPG recording from the PhysioNet BIDMC dataset ($125$\,Hz, $60$\,s) and compared against \texttt{NeuroKit2}, the custom \texttt{scipy} pipeline matches 91 of 91 beats ($\text{F1} = 1.000$, mean offset $5.89$\,ms), agrees with the bedside monitor heart rate within $0.1$\,BPM via FFT ($93.0$ vs.\ $93.1$\,BPM), and flags a real Premature Ventricular Contraction (PVC) confirmed on synchronized ECG Lead~II.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Photoplethysmography (PPG), MAX30102, Arduino UNO, Butterworth Filter, FFT, Ectopic Beat Detection, Arrhythmia Screening, NeuroKit2.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Cardiac arrhythmias such as bradycardia, tachycardia, premature ectopic beats, and atrial fibrillation (AFib) often go undetected outside hospital ECG monitoring. Reflective fingertip PPG tracks arterial blood volume changes optically using Red and Infrared (IR) LEDs and a photodetector~\cite{allen2007ppg,elgendi2012ppg}.
+
+In this initial stage, we assembled an Arduino~UNO hardware prototype with a MAX30102 sensor and a 16$\times$2 I\textsuperscript{2}C LCD, paired with a self-contained Python notebook (\texttt{notebooks/ppg\_arrhythmia.ipynb}). To test our custom filter and peak detector on realistic physiological signals before running multi-condition hardware trials, we evaluated the pipeline on a clinical hospital PPG recording~\cite{pimentel2017bidmc,goldberger2000physionet} and compared the output directly against \texttt{NeuroKit2}~\cite{makowski2021neurokit2}.
+
+\section{Hardware Setup and Acquisition}
+The MAX30102 (\texttt{0x57}) and the 16$\times$2 I\textsuperscript{2}C LCD (\texttt{0x27}) share the Arduino~UNO hardware I\textsuperscript{2}C pins (\texttt{SDA}$\to$\texttt{A4}, \texttt{SCL}$\to$\texttt{A5}). To keep serial sampling steady at $100$\,Hz without I\textsuperscript{2}C display delays, the LCD updates once per second across three states: \textit{Place Finger} (\texttt{IR < 30,000}), \textit{Taking Samples} (4\,s warm-up), and live Heart Rate and optical Ratio-of-Ratios $\text{SpO}_2$ (with a warning if \texttt{IR > 250,000}). Hardware settings are listed in Table~\ref{tab:hw_config}.
+
+\begin{table}[t]
+\centering
+\caption{Arduino UNO + MAX30102 + 16$\times$2 LCD Configuration}
+\label{tab:hw_config}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Setting} \\
+\midrule
+Microcontroller & Arduino UNO (ATmega328P) \\
+Optical Sensor & MAX30102 (Red 660\,nm + IR 880\,nm, \texttt{0x57}) \\
+Display & 16$\times$2 I\textsuperscript{2}C LCD (\texttt{0x27}, 1\,Hz refresh) \\
+Raw / Effective Rate & 400\,SPS, 4$\times$ averaging $\to$ 100\,Hz ($f_N = 50$\,Hz) \\
+ADC Resolution & 18-bit ($411\,\mu$s pulse width, 4096\,nA) \\
+Serial Output & \texttt{timestamp\_us,ir,red} @ 115\,200\,baud \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In reflective PPG, arterial expansion during systole increases light absorption and lowers the measured IR count. For Arduino logs, we remove the DC mean and invert polarity, $x_{\text{AC}}[n] = -(x_{\text{IR}}[n] - \bar{x}_{\text{IR}})$, so systolic peaks point upward. Clinical hospital \texttt{PLETH} CSV files are already upright and are handled automatically from the CSV header.
+
+\section{Signal Processing Method}
+All processing steps run inside \texttt{notebooks/ppg\_arrhythmia.ipynb} using standard Python libraries (\texttt{numpy}, \texttt{scipy}, and \texttt{neurokit2}):
+\begin{itemize}
+    \item \textbf{Spectral Inspection (FFT):} A Hann-windowed single-sided FFT of the raw AC signal separates slow baseline drift ($<0.5$\,Hz), the cardiac fundamental ($0.6$--$3.5$\,Hz) and harmonics, and high-frequency noise ($>5$\,Hz).
+    \item \textbf{Bandpass Filtering:} A 4th-order Butterworth bandpass filter ($0.5$--$5.0$\,Hz) is designed in Second-Order Sections (SOS) form and applied with forward--backward filtering (\texttt{sosfiltfilt}) for zero phase shift.
+    \item \textbf{Peak Detection and Rhythm Screening:} Systolic peaks are located with \texttt{scipy.signal.find\_peaks} using a $0.30$\,s refractory spacing ($\le 200$\,BPM) and a prominence threshold of $0.5\sigma$. Consecutive peak gaps yield Inter-Beat Intervals ($\text{IBI}_k$ in ms), baseline heart rate, SDNN, and RMSSD~\cite{taskforce1996hrv}. Intervals deviating by $>25\%$ from the median IBI are counted as ectopic or abnormal events, classifying Normal Rhythm ($60$--$100$\,BPM), Bradycardia ($<60$\,BPM), Tachycardia ($>100$\,BPM), Ectopic Beat(s), or Irregular Rhythm ($>20\%$ abnormal intervals).
+    \item \textbf{Comparison with \texttt{NeuroKit2}:} Custom peak detections are matched beat-by-beat against \texttt{nk.ppg\_clean} and \texttt{nk.ppg\_peaks}~\cite{makowski2021neurokit2} within a $50$\,ms tolerance window.
+\end{itemize}
+
+\section{Initial Results}
+The pipeline was tested on a real ICU fingertip PPG recording from the PhysioNet BIDMC dataset (\texttt{bidmc\_01\_Signals.csv}, Subject~01, $f_s = 125$\,Hz, first $60.0$\,s, $7{,}501$ samples)~\cite{pimentel2017bidmc,goldberger2000physionet}, with bedside monitor ground truth of $\text{HR} = 93.1$\,BPM and $\text{SpO}_2 = 97.2\%$. Table~\ref{tab:results} lists the quantitative comparison, and Figures~\ref{fig:raw}--\ref{fig:compare} show the resulting waveforms and spectra.
+
+\begin{table}[t]
+\centering
+\caption{Results on PhysioNet BIDMC Subject~01 (60\,s, 125\,Hz)}
+\label{tab:results}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{Beats} & \textbf{Avg.\ HR} & \textbf{Status / Match} \\
+\midrule
+Bedside Monitor (Ref.) & --- & 93.10\,BPM & $\text{SpO}_2 = 97.2\%$ \\
+Raw FFT ($f_0{=}1.55$\,Hz) & --- & 93.00\,BPM & $-0.10$\,BPM vs.\ Ref. \\
+\texttt{NeuroKit2} + Detector & 91 & 92.70\,BPM & 1 Ectopic Beat \\
+Custom SOS + \texttt{find\_peaks} & 91 & 92.70\,BPM & F1 = 1.000 ($5.89$\,ms) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Figure~\ref{fig:arrhythmia} detects 1 ectopic beat between $t = 43.43$\,s and $44.73$\,s ($\text{IBI} = 1{,}296$\,ms, roughly twice the $648$\,ms median interval). Checking the synchronized ECG Lead~II trace in Figure~\ref{fig:ecg_ppg} confirms a real Premature Ventricular Contraction (PVC): a premature wide QRS complex ($\text{RR} = 392$\,ms) followed by a compensatory pause ($\text{RR} = 920$\,ms), which produced the missed pulse wave in the fingertip PPG.
+
+\begin{figure}[t]
+\centering
+\maybegraphic{fig01_raw_ppg}
+\caption{Ten-second segment of the raw clinical PPG signal (PhysioNet BIDMC Subject~01, 125\,Hz).}
+\label{fig:raw}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\maybegraphic{fig04_raw_fft}
+\caption{Raw PPG FFT spectrum showing the cardiac fundamental at $1.55$\,Hz ($93.0$\,BPM) and harmonics inside $0.5$--$5.0$\,Hz.}
+\label{fig:fft}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\maybegraphic[0.78\textwidth]{fig02_arrhythmia_detection}
+\caption{Full 60\,s arrhythmia detection output showing 1 ectopic beat detected (Average HR $= 92.7$\,BPM), raw PPG, and cleaned PPG with systolic peaks.}
+\label{fig:arrhythmia}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\maybegraphic[0.78\textwidth]{fig03_ecg_ppg_ectopic}
+\caption{Synchronized ECG (Lead~II) and fingertip PPG around $t = 38.5$--$49.5$\,s confirming that the $1{,}296$\,ms PPG interval corresponds to a clinical PVC and compensatory pause.}
+\label{fig:ecg_ppg}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\maybegraphic{fig05_butterworth_filter}
+\caption{4th-order Butterworth SOS magnitude response (left) and FFT spectrum before and after filtering (right).}
+\label{fig:filter}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\maybegraphic{fig06_custom_vs_neurokit}
+\caption{Custom 4th-order Butterworth filter and \texttt{find\_peaks} output compared with \texttt{NeuroKit2} ($\text{F1} = 1.000$, 91/91 beats matched).}
+\label{fig:compare}
+\end{figure}
+
+\section{Limitations and Next Steps}
+PPG measures peripheral mechanical pulse waves rather than myocardial electrical activity. While effective for tracking heart rate and screening interval irregularities (bradycardia, tachycardia, ectopic pauses, and suspected AFib), clinical diagnosis of electrical waveform features (P-wave or QRS morphology) still requires ECG. In addition, fixed bandpass filtering ($0.5$--$5.0$\,Hz) cannot separate motion artifacts whose spectrum overlaps the cardiac band.
+
+For the next stage of the project, we plan four focused steps:
+\begin{enumerate}
+    \item \textbf{Comparison with Medical ECG Ground Truth:} Align PPG systolic peaks with synchronized medical ECG R-peaks (accounting for Pulse Transit Time) across multi-subject PhysioNet datasets (BIDMC, MIMIC-III, CapnoBase) to distinguish true cardiac arrhythmias from optical drops and measure sensitivity, specificity, and ROC curves.
+    \item \textbf{Motion-Artifact Suppression:} Test Discrete Wavelet Transform (DWT) denoising, adaptive LMS/NLMS filtering (using Red/IR cues or an IMU reference), and Spectral Signal Quality Index (SQI) gating on motion-corrupted recordings.
+    \item \textbf{Embedded Causal Filtering:} Implement single-pass causal SOS biquad filtering directly on the microcontroller and evaluate phase lag and memory usage compared to offline zero-phase filtering.
+    \item \textbf{Derivative PPG Morphology:} Compute first- and second-derivative PPG waveforms (VPG and APG) to extract dicrotic-notch and arterial-stiffness features alongside beat-timing metrics.
+\end{enumerate}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
